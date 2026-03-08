@@ -1,0 +1,29 @@
+Package: mocnessmanageR
+Title: Compare and Review MOCNESS Metadata Products
+Version: 0.0.0.9000
+Authors@R:
+    person("Stevan", "Earl", , "stevan.earl@asu.edu", role = c("aut", "cre"),
+           comment = c(ORCID = "0000-0002-4465-452X"))
+Description: Tools to compare PID summaries and master tow products,
+    flag discrepancies, and generate human-friendly interactive HTML review
+    artifacts.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+RoxygenNote: 7.3.3
+Depends:
+    R (>= 3.5)
+Imports:
+    cli,
+    dplyr,
+    purrr,
+    rlang,
+    tibble,
+    tidyr
+Suggests:
+    DT,
+    ecotaxaLoadR,
+    quarto,
+    testthat (>= 3.0.0)
+Config/testthat/edition: 3
+VignetteBuilder: quarto
