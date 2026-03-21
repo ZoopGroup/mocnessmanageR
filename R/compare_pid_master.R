@@ -1,22 +1,6 @@
 #' @title Compare PID summary to master output
-#' @description Compare PID summary and master tow outputs using `tow/net`
-#'   keys, and compute per-field match flags plus numeric/date deltas.
-#'
-#' @details
-#' Comparison behavior:
-#' \itemize{
-#' \item Rows are linked by numeric `tow` + `net` keys (`key_tow`, `key_net`).
-#' \item Compared fields are `ship/vessel`, `cruise`, `sample_date/date_start_gmt`,
-#' `latitude/lat_decimal`, `longitude/long_decimal`, `min_depth`, `max_depth`,
-#' `netsurf/net_size`, and `volume_filtered`.
-#' \item `cruise` matching is case-insensitive.
-#' \item `tow/net` are used as join keys only and are not compared as value pairs.
-#' \item `match_*` and `delta_*` values are `NA` when either side is missing.
-#' \item `pid_has_conflict` is retained from PID rows (`TRUE/FALSE`) and set to
-#' `NA` for `master_only` rows.
-#' \item Ambiguous many-to-many key matches are retained and flagged as
-#' `ambiguous_match`.
-#' }
+#' @description Compare PID summary output and master tow output using tow/net
+#'   keys, with per-field match flags and numeric/date deltas.
 #'
 #' @param pid_summary A data frame from `ecotaxaLoadR::summarize_pid()`. If
 #'   `NULL`, `pid_metadata` or `pid_output` must be supplied.
@@ -34,10 +18,7 @@
 #'
 #' @return A named list with elements:
 #'   \itemize{
-#'   \item `comparison`: row-level compare table with context columns
-#'   (`key_tow`, `key_net`, status fields, `master_is_day`, `pid_sample_id`,
-#'   `pid_scan_id`) followed by compare blocks ordered as
-#'   `pid_*`, `master_*`, `delta_*` (numeric/date only), `match_*`
+#'   \item `comparison`: row-level compare table with status and flags
 #'   \item `key_status_summary`: counts by key status
 #'   \item `field_summary`: mismatch counts by compared field
 #'   \item `ambiguous_keys`: duplicate tow/net keys that created ambiguous rows
@@ -157,16 +138,13 @@ compare_pid_master <- function(
 
   comparison <- comparison |>
     dplyr::mutate(
-      pid_has_conflict = dplyr::case_when(
-        is.na(.data$pid_row_id) ~ NA,
-        TRUE ~ .data$pid_has_conflict %in% TRUE
-      ),
+      pid_has_conflict = .data$pid_has_conflict %in% TRUE,
       any_field_mismatch = any_field_mismatch,
       is_discrepancy = .data$key_status != "matched" |
-        (.data$pid_has_conflict %in% TRUE) |
+        .data$pid_has_conflict |
         .data$any_field_mismatch,
       discrepancy_level = dplyr::case_when(
-        .data$pid_has_conflict %in% TRUE ~ "high",
+        .data$pid_has_conflict ~ "high",
         .data$key_status == "ambiguous_match" ~ "high",
         .data$is_discrepancy ~ "medium",
         TRUE ~ "none"
@@ -210,13 +188,8 @@ compare_pid_master <- function(
     dplyr::distinct(.data$key_tow, .data$key_net, .data$pid_key_n, .data$master_key_n) |>
     dplyr::arrange(.data$key_tow, .data$key_net)
 
-  comparison_output <- .format_comparison_output(
-    comparison = comparison,
-    compare_map = compare_map
-  )
-
   result <- list(
-    comparison = comparison_output,
+    comparison = comparison,
     key_status_summary = key_status_summary,
     field_summary = field_summary,
     ambiguous_keys = ambiguous_keys,
@@ -321,72 +294,22 @@ compare_pid_master <- function(
 .default_compare_map <- function() {
   tibble::tibble(
     master = c(
-      "vessel", "cruise", "date_start_gmt", "lat_decimal", "long_decimal",
-      "min_depth", "max_depth", "net_size", "volume_filtered"
+      "vessel", "cruise", "tow", "net", "lat_decimal", "long_decimal",
+      "min_depth", "max_depth", "volume_filtered", "date_start_gmt", "net_size"
     ),
     pid = c(
-      "ship", "cruise", "sample_date", "latitude", "longitude",
-      "min_depth", "max_depth", "netsurf", "volume_filtered"
+      "ship", "cruise", "tow", "net", "latitude", "longitude",
+      "min_depth", "max_depth", "volume_filtered", "sample_date", "netsurf"
     ),
     type = c(
-      "character", "character", "date", "numeric", "numeric",
-      "numeric", "numeric", "numeric", "numeric"
+      "character", "character", "numeric", "numeric", "numeric", "numeric",
+      "numeric", "numeric", "numeric", "date", "numeric"
     ),
     tolerance_name = c(
-      NA_character_, NA_character_, "date_days", "latitude", "longitude",
-      "depth", "depth", "net_surface", "volume"
-    ),
-    theme = c(
-      "id", "id", "date", "position", "position",
-      "depth", "depth", "sampling", "sampling"
-    ),
-    ignore_case = c(
-      FALSE, TRUE, FALSE, FALSE, FALSE,
-      FALSE, FALSE, FALSE, FALSE
+      NA_character_, NA_character_, "depth", "depth", "latitude", "longitude",
+      "depth", "depth", "volume", "date_days", "net_surface"
     )
   )
-}
-
-
-.format_comparison_output <- function(comparison, compare_map) {
-  context_cols <- c(
-    "key_tow", "key_net", "key_status", "discrepancy_level",
-    "is_discrepancy", "pid_has_conflict", "master_is_day", "pid_sample_id", "pid_scan_id"
-  )
-
-  compare_blocks <- purrr::reduce(
-    seq_len(nrow(compare_map)),
-    .init = character(),
-    .f = function(acc, idx) {
-      spec <- compare_map[idx, , drop = FALSE]
-
-      pid_col <- paste0("pid_", spec$pid[[1]])
-      master_col <- paste0("master_", spec$master[[1]])
-      match_col <- paste0("match_", spec$pid[[1]])
-
-      delta_col <- if (spec$type[[1]] == "date") {
-        paste0("delta_", spec$pid[[1]], "_days")
-      } else if (spec$type[[1]] == "numeric") {
-        paste0("delta_", spec$pid[[1]])
-      } else {
-        NA_character_
-      }
-
-      block <- c(pid_col, master_col)
-      if (!is.na(delta_col) && delta_col %in% names(comparison)) {
-        block <- c(block, delta_col)
-      }
-      block <- c(block, match_col)
-
-      c(acc, block)
-    }
-  )
-
-  ordered_cols <- c(context_cols, compare_blocks)
-  ordered_cols <- ordered_cols[ordered_cols %in% names(comparison)]
-
-  comparison |>
-    dplyr::select(dplyr::all_of(ordered_cols))
 }
 
 
@@ -405,7 +328,8 @@ compare_pid_master <- function(
     delta_vals <- master_vals - pid_vals
 
     match_vals <- dplyr::case_when(
-      is.na(master_vals) | is.na(pid_vals) ~ as.logical(NA),
+      is.na(master_vals) & is.na(pid_vals) ~ TRUE,
+      is.na(master_vals) | is.na(pid_vals) ~ FALSE,
       TRUE ~ abs(delta_vals) <= tol
     )
 
@@ -423,7 +347,8 @@ compare_pid_master <- function(
     delta_days <- as.numeric(master_vals - pid_vals)
 
     match_vals <- dplyr::case_when(
-      is.na(master_vals) | is.na(pid_vals) ~ as.logical(NA),
+      is.na(master_vals) & is.na(pid_vals) ~ TRUE,
+      is.na(master_vals) | is.na(pid_vals) ~ FALSE,
       TRUE ~ abs(delta_days) <= tol
     )
 
@@ -437,13 +362,10 @@ compare_pid_master <- function(
   master_vals[master_vals == ""] <- NA_character_
   pid_vals[pid_vals == ""] <- NA_character_
 
-  ignore_case <- "ignore_case" %in% names(spec) && isTRUE(spec$ignore_case[[1]])
-  master_compare <- if (ignore_case) tolower(master_vals) else master_vals
-  pid_compare <- if (ignore_case) tolower(pid_vals) else pid_vals
-
   match_vals <- dplyr::case_when(
-    is.na(master_compare) | is.na(pid_compare) ~ as.logical(NA),
-    TRUE ~ master_compare == pid_compare
+    is.na(master_vals) & is.na(pid_vals) ~ TRUE,
+    is.na(master_vals) | is.na(pid_vals) ~ FALSE,
+    TRUE ~ master_vals == pid_vals
   )
 
   data[[match_col]] <- match_vals

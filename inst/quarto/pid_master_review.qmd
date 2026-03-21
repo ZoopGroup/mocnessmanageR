@@ -1,315 +1,137 @@
 ---
+title: "PID vs Master Review"
 format:
   html:
+    toc: true
+    code-fold: false
     embed-resources: true
-    page-layout: full
 execute:
   echo: false
   warning: false
   message: false
 params:
   comparison_rds: ""
-  report_title: ""
+  report_title: "PID vs Master Review"
 ---
-
-### Review guide
-
-- **Cell colors indicate PID vs master differences for paired fields.**
-- **Yellow**: text/date values differ, or numeric difference is less than 10%.
-- **Orange**: numeric difference is 10% to less than 90%.
-- **Red**: numeric difference is 90% or greater.
-- **No color**: values match, or one/both values are missing (`NA`).
-- **`pid_has_conflict`**: `TRUE` means `summarize_pid()` detected conflicting values for at least one extracted field within that PID sample; `FALSE` means no PID conflict was detected; `NA` means no PID row is present for that comparison row (master-only).
-
-```{css}
-body,
-.quarto-container,
-main.content,
-#quarto-content {
-  max-width: 100% !important;
-  width: 100% !important;
-}
-
-.dataTables_wrapper,
-table.dataTable,
-.dt-scroll-head,
-.dt-scroll-body {
-  width: 100% !important;
-}
-```
 
 ```{r}
 library(dplyr)
-library(purrr)
-library(DT)
+library(reactable)
 
 payload <- readRDS(params$comparison_rds)
+
 comparison <- payload$comparison
-compare_map <- payload$compare_map
 key_status_summary <- payload$key_status_summary
 field_summary <- payload$field_summary
 ambiguous_keys <- payload$ambiguous_keys
 
-paired_columns <- compare_map |>
-  dplyr::transmute(
-    pid_col = paste0("pid_", .data$pid),
-    master_col = paste0("master_", .data$master),
-    type = .data$type
-  ) |>
-  dplyr::filter(.data$pid_col %in% names(comparison), .data$master_col %in% names(comparison))
+match_cols <- names(comparison)[startsWith(names(comparison), "match_")]
+```
 
-paired_order <- purrr::reduce(
-  seq_len(nrow(paired_columns)),
-  .init = character(),
-  .f = function(acc, idx) {
-    c(acc, paired_columns$pid_col[[idx]], paired_columns$master_col[[idx]])
-  }
+# `r params$report_title`
+
+## Key Status Summary
+
+```{r}
+reactable(
+  key_status_summary,
+  sortable = TRUE,
+  filterable = TRUE,
+  columns = list(
+    key_status = colDef(name = "Key status"),
+    n_rows = colDef(name = "Rows")
+  )
 )
+```
 
-context_order <- c(
-  "key_tow", "key_net", "key_status", "discrepancy_level",
-  "is_discrepancy", "pid_has_conflict", "master_is_day", "pid_sample_id", "pid_scan_id"
+## Field Mismatch Summary
+
+```{r}
+reactable(
+  field_summary,
+  sortable = TRUE,
+  filterable = TRUE,
+  columns = list(
+    field = colDef(name = "Field"),
+    n_evaluated = colDef(name = "Rows compared"),
+    n_mismatch = colDef(name = "Mismatches"),
+    pct_mismatch = colDef(name = "Mismatch rate", format = colFormat(percent = TRUE, digits = 1))
+  )
 )
-context_order <- context_order[context_order %in% names(comparison)]
+```
 
-review_order <- c(context_order, paired_order)
+## Ambiguous Keys
 
-review_tbl <- comparison |>
-  dplyr::select(dplyr::all_of(review_order))
-
-pair_lookup <- purrr::reduce(
-  seq_len(nrow(paired_columns)),
-  .init = list(),
-  .f = function(acc, idx) {
-    spec <- list(
-      pid_col = paired_columns$pid_col[[idx]],
-      master_col = paired_columns$master_col[[idx]],
-      type = paired_columns$type[[idx]]
+```{r}
+if (nrow(ambiguous_keys) == 0) {
+  cat("No ambiguous tow/net keys detected.")
+} else {
+  reactable(
+    ambiguous_keys,
+    sortable = TRUE,
+    filterable = TRUE,
+    columns = list(
+      key_tow = colDef(name = "Tow"),
+      key_net = colDef(name = "Net"),
+      pid_key_n = colDef(name = "PID rows"),
+      master_key_n = colDef(name = "Master rows")
     )
+  )
+}
+```
 
-    acc[[spec$pid_col]] <- spec
-    acc[[spec$master_col]] <- spec
-    acc
-  }
+## Row-Level Review
+
+```{r}
+status_colors <- c(
+  matched = "#e8f5e9",
+  ambiguous_match = "#fff8e1",
+  pid_only = "#ffebee",
+  master_only = "#e3f2fd"
 )
 
-percent_difference <- function(master_val, pid_val) {
-  if (is.na(master_val) && is.na(pid_val)) {
-    return(NA_real_)
+status_style <- function(value) {
+  color_value <- status_colors[[value]]
+  if (is.null(color_value)) {
+    color_value <- "#ffffff"
   }
-
-  if (is.na(master_val) || is.na(pid_val)) {
-    return(Inf)
-  }
-
-  denominator <- abs(pid_val)
-  if (denominator == 0) {
-    if (abs(master_val) == 0) {
-      return(0)
-    }
-    return(Inf)
-  }
-
-  abs(master_val - pid_val) / denominator * 100
+  list(background = color_value)
 }
 
-discrepancy_bucket <- function(master_val, pid_val, type) {
-  master_chr <- normalize_character(master_val)
-  pid_chr <- normalize_character(pid_val)
-
-  if (is.na(master_chr) || is.na(pid_chr)) {
-    return("")
+match_style <- function(value) {
+  if (is.na(value)) {
+    return(NULL)
   }
 
-  if (identical(type, "numeric")) {
-    master_num <- suppressWarnings(as.numeric(master_val))
-    pid_num <- suppressWarnings(as.numeric(pid_val))
-    pct_diff <- percent_difference(master_num, pid_num)
-
-    if (is.na(pct_diff) || pct_diff == 0) {
-      return("")
-    }
-
-    if (pct_diff < 10) {
-      return("yellow")
-    }
-
-    if (pct_diff < 90) {
-      return("orange")
-    }
-
-    return("red")
+  if (isTRUE(value)) {
+    return(list(background = "#e8f5e9", color = "#1b5e20"))
   }
 
-  same_value <- (is.na(pid_chr) && is.na(master_chr)) ||
-    (!is.na(pid_chr) && !is.na(master_chr) && identical(pid_chr, master_chr))
-
-  if (same_value) {
-    return("")
-  }
-
-  "yellow"
-}
-
-normalize_character <- function(x) {
-  x_chr <- trimws(as.character(x))
-  x_chr[x_chr == ""] <- NA_character_
-  x_chr
-}
-
-style_columns <- purrr::reduce(
-  names(pair_lookup),
-  .init = list(),
-  .f = function(acc, col_name) {
-    spec <- pair_lookup[[col_name]]
-    style_col <- paste0(".style_", col_name)
-
-    acc[[style_col]] <- purrr::map_chr(
-      seq_len(nrow(review_tbl)),
-      function(row_idx) {
-        row <- review_tbl[row_idx, , drop = FALSE]
-        discrepancy_bucket(
-          master_val = row[[spec$master_col]],
-          pid_val = row[[spec$pid_col]],
-          type = spec$type
-        )
-      }
-    )
-    acc
-  }
-)
-
-for (style_name in names(style_columns)) {
-  review_tbl[[style_name]] <- style_columns[[style_name]]
-}
-
-style_map <- purrr::reduce(
-  names(pair_lookup),
-  .init = list(),
-  .f = function(acc, col_name) {
-    acc[[col_name]] <- paste0(".style_", col_name)
-    acc
-  }
-)
-
-style_col_names <- names(style_columns)
-hidden_targets <- match(style_col_names, names(review_tbl)) - 1L
-hidden_targets <- hidden_targets[!is.na(hidden_targets)]
-
-display_col_names <- setdiff(names(review_tbl), style_col_names)
-scan_id_target <- match("pid_scan_id", display_col_names) - 1L
-scan_id_target <- scan_id_target[!is.na(scan_id_target)]
-
-key_tow_target <- match("key_tow", names(review_tbl)) - 1L
-key_tow_target <- key_tow_target[!is.na(key_tow_target)]
-
-key_net_target <- match("key_net", names(review_tbl)) - 1L
-key_net_target <- key_net_target[!is.na(key_net_target)]
-
-order_spec <- list()
-if (length(key_tow_target) > 0) {
-  order_spec <- append(order_spec, list(list(key_tow_target[[1]], "asc")))
-}
-if (length(key_net_target) > 0) {
-  order_spec <- append(order_spec, list(list(key_net_target[[1]], "asc")))
+  list(background = "#ffebee", color = "#b71c1c", fontWeight = "600")
 }
 
 column_defs <- list(
-  list(
-    targets = hidden_targets,
-    visible = FALSE,
-    searchable = FALSE
-  ),
-  list(
-    targets = "_all",
-    orderable = FALSE
-  ),
-  list(
-    targets = key_tow_target,
-    orderable = TRUE
-  ),
-  list(
-    targets = scan_id_target,
-    render = JS("$.fn.dataTable.render.ellipsis(12, true)")
-  )
+  key_status = colDef(name = "Key status", style = status_style),
+  discrepancy_level = colDef(name = "Discrepancy level"),
+  is_discrepancy = colDef(name = "Discrepancy"),
+  pid_has_conflict = colDef(name = "PID conflict")
 )
 
-```
-
-```{r}
-dt <- DT::datatable(
-  review_tbl,
-  class = "stripe compact cell-border order-column",
-  rownames = FALSE,
-  filter = "none",
-  escape = FALSE,
-  extensions = c("ColReorder", "FixedColumns", "FixedHeader"),
-  plugins = c("ellipsis"),
-  options = list(
-    dom = "tip",
-    searching = FALSE,
-    ordering = TRUE,
-    autoWidth = TRUE,
-    scrollX = TRUE,
-    scrollCollapse = TRUE,
-    pageLength = 50,
-    lengthMenu = list(c(25, 50, 100, -1), c("25", "50", "100", "All")),
-    order = order_spec,
-    colReorder = TRUE,
-    fixedColumns = list(leftColumns = min(2, ncol(review_tbl))),
-    fixedHeader = TRUE,
-    columnDefs = column_defs
-  )
-)
-
-for (col_name in names(style_map)) {
-  style_col <- style_map[[col_name]]
-  if (col_name %in% names(review_tbl) && style_col %in% names(review_tbl)) {
-    dt <- DT::formatStyle(
-      table = dt,
-      columns = col_name,
-      valueColumns = style_col,
-      backgroundColor = DT::styleEqual(
-        levels = c("yellow", "orange", "red", ""),
-        values = c("#fff59d", "#ffcc80", "#ef9a9a", NA)
-      )
-    )
+match_column_defs <- purrr::reduce(
+  match_cols,
+  .init = list(),
+  .f = function(acc, col_name) {
+    acc[[col_name]] <- colDef(style = match_style)
+    acc
   }
-}
+)
 
-dt
-```
-
-<details>
-<summary><em>Additional summaries</em></summary>
-
-```{r}
-DT::datatable(
-  key_status_summary,
-  class = "compact stripe",
-  rownames = FALSE,
-  options = list(dom = "t", paging = FALSE, searching = FALSE, info = FALSE)
+reactable(
+  comparison,
+  sortable = TRUE,
+  filterable = TRUE,
+  searchable = TRUE,
+  defaultPageSize = 25,
+  columns = c(column_defs, match_column_defs)
 )
 ```
-
-```{r}
-DT::datatable(
-  field_summary,
-  class = "compact stripe",
-  rownames = FALSE,
-  options = list(dom = "t", paging = FALSE, searching = FALSE, info = FALSE)
-)
-```
-
-```{r}
-if (nrow(ambiguous_keys) > 0) {
-  DT::datatable(
-    ambiguous_keys,
-    class = "compact stripe",
-    rownames = FALSE,
-    options = list(dom = "t", paging = FALSE, searching = FALSE, info = FALSE)
-  )
-}
-```
-
-</details>
