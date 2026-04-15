@@ -114,3 +114,57 @@ testthat::test_that("compare_pid_master flags ambiguous tow/net matches", {
   testthat::expect_true(any(out$comparison$key_status == "ambiguous_match"))
   testthat::expect_gt(nrow(out$ambiguous_keys), 0)
 })
+
+
+testthat::test_that("compare_pid_master compares ship/station case-insensitively and keeps pid project", {
+  pid_summary <- tibble::tibble(
+    sample_id = "s1",
+    scan_id = "scan1",
+    has_conflict = FALSE,
+    ship = "sally ride",
+    project = "guaymas basin",
+    station = "station a",
+    cruise = "sr2408",
+    tow = 1,
+    net = 1,
+    sample_date = "2024-01-01",
+    latitude = 30,
+    longitude = -120,
+    min_depth = 10,
+    max_depth = 100,
+    netmesh = 333,
+    netsurf = 0.5,
+    volume_filtered = 10
+  )
+
+  master <- tibble::tibble(
+    vessel = "SALLY RIDE",
+    cruise = "SR2408",
+    tow = 1,
+    net = 1,
+    lat_decimal = 30,
+    long_decimal = -120,
+    min_depth = 10,
+    max_depth = 100,
+    volume_filtered = 10,
+    time_start_gmt = as.POSIXct("2024-01-01 00:00:00", tz = "UTC"),
+    date_start_gmt = as.Date("2024-01-01"),
+    time_start_local = as.POSIXct("2023-12-31 16:00:00", tz = "UTC"),
+    is_day = TRUE,
+    net_size = 0.5,
+    cruise_field_sheet = "GUAYMAS BASIN",
+    station = "STATION A"
+  )
+
+  out <- mocnessmanageR::compare_pid_master(pid_summary = pid_summary, master = master)
+
+  comp <- out$comparison |>
+    dplyr::filter(key_tow == 1, key_net == 1)
+
+  testthat::expect_true(all(comp$match_ship))
+  testthat::expect_true(all(comp$match_cruise))
+  testthat::expect_true(all(comp$match_station))
+  testthat::expect_false("match_project" %in% names(comp))
+  testthat::expect_true("pid_project" %in% names(comp))
+  testthat::expect_identical(comp$pid_project[[1]], "guaymas basin")
+})

@@ -103,7 +103,10 @@ compare_pid_master <- function(
       )
     )
 
-  compare_map <- .default_compare_map()
+  compare_map <- .default_compare_map(
+    pid_cols = names(pid_tbl),
+    master_cols = names(master_tbl)
+  )
 
   comparison <- purrr::reduce(
     seq_len(nrow(compare_map)),
@@ -291,8 +294,8 @@ compare_pid_master <- function(
 }
 
 
-.default_compare_map <- function() {
-  tibble::tibble(
+.default_compare_map <- function(pid_cols, master_cols) {
+  base_map <- tibble::tibble(
     master = c(
       "vessel", "cruise", "tow", "net", "lat_decimal", "long_decimal",
       "min_depth", "max_depth", "volume_filtered", "date_start_gmt", "net_size"
@@ -305,11 +308,33 @@ compare_pid_master <- function(
       "character", "character", "numeric", "numeric", "numeric", "numeric",
       "numeric", "numeric", "numeric", "date", "numeric"
     ),
+    case_insensitive = c(
+      TRUE, TRUE, FALSE, FALSE, FALSE, FALSE,
+      FALSE, FALSE, FALSE, FALSE, FALSE
+    ),
     tolerance_name = c(
       NA_character_, NA_character_, "depth", "depth", "latitude", "longitude",
       "depth", "depth", "volume", "date_days", "net_surface"
     )
   )
+
+  optional_specs <- list()
+
+  if (all(c("station") %in% pid_cols) && all(c("station") %in% master_cols)) {
+    optional_specs[[length(optional_specs) + 1]] <- tibble::tibble(
+      master = "station",
+      pid = "station",
+      type = "character",
+      case_insensitive = TRUE,
+      tolerance_name = NA_character_
+    )
+  }
+
+  if (length(optional_specs) == 0) {
+    return(base_map)
+  }
+
+  dplyr::bind_rows(base_map, dplyr::bind_rows(optional_specs))
 }
 
 
@@ -361,6 +386,11 @@ compare_pid_master <- function(
   pid_vals <- trimws(as.character(data[[pid_col]]))
   master_vals[master_vals == ""] <- NA_character_
   pid_vals[pid_vals == ""] <- NA_character_
+
+  if (isTRUE(spec$case_insensitive[[1]])) {
+    master_vals <- base::tolower(master_vals)
+    pid_vals <- base::tolower(pid_vals)
+  }
 
   match_vals <- dplyr::case_when(
     is.na(master_vals) & is.na(pid_vals) ~ TRUE,
