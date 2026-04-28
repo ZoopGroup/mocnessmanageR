@@ -1,6 +1,6 @@
 #' @title Generate interactive PID/master comparison report
 #' @description Render a single-file HTML review artifact from
-#'   [compare_pid_master()] output using Quarto and `reactable`.
+#'   [compare_pid_master()] output using Quarto and `DT`.
 #'
 #' @param comparison_result A result object from [compare_pid_master()]. If
 #'   `NULL`, comparison is computed from provided inputs.
@@ -22,8 +22,8 @@ generate_pid_master_report <- function(
     stop("Package `quarto` is required for report rendering.")
   }
 
-  if (!requireNamespace("reactable", quietly = TRUE)) {
-    stop("Package `reactable` is required for report rendering.")
+  if (!requireNamespace("DT", quietly = TRUE)) {
+    stop("Package `DT` is required for report rendering.")
   }
 
   if (is.null(comparison_result)) {
@@ -56,6 +56,7 @@ generate_pid_master_report <- function(
       key_status_summary = comparison_result$key_status_summary,
       field_summary = comparison_result$field_summary,
       ambiguous_keys = comparison_result$ambiguous_keys,
+      compare_map = comparison_result$compare_map,
       title = title
     ),
     payload_path

@@ -1,6 +1,6 @@
 testthat::test_that("generate_pid_master_report renders html", {
   testthat::skip_if_not_installed("quarto")
-  testthat::skip_if_not_installed("reactable")
+  testthat::skip_if_not_installed("DT")
 
   pid_summary <- tibble::tibble(
     sample_id = c("s1"),

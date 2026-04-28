@@ -1,10 +1,64 @@
 ---
-title: "PID vs Master Review"
+title: ""
 format:
   html:
-    toc: true
+    title-block-style: none
+    page-layout: full
+    toc: false
     code-fold: false
     embed-resources: true
+    include-in-header:
+      text: |
+        <style>
+        body {
+          max-width: 1800px !important;
+          margin: 0 auto !important;
+          font-size: 10pt !important;
+        }
+        .quarto-container, .page-columns, main.content, .column-body, .column-page {
+          max-width: 1800px !important;
+          width: 100% !important;
+          margin-left: auto !important;
+          margin-right: auto !important;
+        }
+        .quarto-title-block {
+          display: none !important;
+        }
+        .page-columns {
+          grid-template-columns: minmax(0, 1fr) !important;
+        }
+        .table, div.datatables, div.dataTables_wrapper {
+          width: 100% !important;
+        }
+        table.dataTable {
+          width: 100% !important;
+        }
+        table.dataTable th,
+        table.dataTable td,
+        .dataTables_wrapper .dataTables_filter,
+        .dataTables_wrapper .dataTables_info,
+        .dataTables_wrapper .dataTables_length,
+        .dataTables_wrapper .dt-buttons,
+        .dataTables_wrapper .dataTables_paginate {
+          font-size: 10pt !important;
+        }
+        .dataTables_wrapper input,
+        .dataTables_wrapper select {
+          font-size: 10pt !important;
+        }
+        @media (max-width: 1200px) {
+          body,
+          .quarto-container,
+          .page-columns,
+          main.content,
+          .column-body,
+          .column-page {
+            max-width: 100% !important;
+            padding-left: 0.5rem !important;
+            padding-right: 0.5rem !important;
+          }
+        }
+        </style>
 execute:
   echo: false
   warning: false
@@ -16,7 +70,8 @@ params:
 
 ```{r}
 library(dplyr)
-library(reactable)
+library(DT)
+library(htmltools)
 
 payload <- readRDS(params$comparison_rds)
 
@@ -24,22 +79,157 @@ comparison <- payload$comparison
 key_status_summary <- payload$key_status_summary
 field_summary <- payload$field_summary
 ambiguous_keys <- payload$ambiguous_keys
+compare_map <- payload$compare_map
+
+comparison_for_display <- comparison
+numeric_delta_cols <- character(0)
+date_delta_cols <- character(0)
+
+# Keep Tow/Net and status context at the front, followed by compare blocks.
+priority_cols <- c(
+  "key_tow", "key_net", "key_status", "discrepancy_level",
+  "is_discrepancy", "pid_has_conflict", "pid_scan_id", "pid_sample_id"
+)
+
+compare_block_cols <- character(0)
+if (!is.null(compare_map) && nrow(compare_map) > 0) {
+  for (i in seq_len(nrow(compare_map))) {
+    pid_col <- paste0("pid_", compare_map$pid[[i]])
+    master_col <- paste0("master_", compare_map$master[[i]])
+    delta_col <- paste0("delta_", compare_map$pid[[i]])
+    delta_days_col <- paste0(delta_col, "_days")
+    match_col <- paste0("match_", compare_map$pid[[i]])
+
+    include_delta_cols <- !(compare_map$pid[[i]] %in% c("tow", "net"))
+
+    compare_block_cols <- c(
+      compare_block_cols,
+      pid_col,
+      master_col,
+      match_col
+    )
+
+    if (isTRUE(include_delta_cols)) {
+      compare_block_cols <- c(compare_block_cols, delta_col, delta_days_col)
+    }
+  }
+}
+
+ordered_cols <- c(priority_cols, compare_block_cols)
+ordered_cols <- ordered_cols[ordered_cols %in% names(comparison_for_display)]
+remaining_cols <- setdiff(names(comparison_for_display), ordered_cols)
+comparison_for_display <- comparison_for_display[, c(ordered_cols, remaining_cols), drop = FALSE]
+
+if (!is.null(compare_map) && nrow(compare_map) > 0) {
+  comparison_for_display <- comparison_for_display |>
+    dplyr::mutate(
+      dplyr::across(
+        dplyr::all_of(
+          paste0("master_", compare_map$master[compare_map$case_insensitive %in% TRUE])
+        ),
+        ~ dplyr::if_else(
+          is.na(.x),
+          NA_character_,
+          base::tolower(trimws(as.character(.x)))
+        )
+      ),
+      dplyr::across(
+        dplyr::all_of(
+          paste0("pid_", compare_map$pid[compare_map$case_insensitive %in% TRUE])
+        ),
+        ~ dplyr::if_else(
+          is.na(.x),
+          NA_character_,
+          base::tolower(trimws(as.character(.x)))
+        )
+      )
+    )
+
+  for (i in seq_len(nrow(compare_map))) {
+    pid_col <- paste0("pid_", compare_map$pid[[i]])
+    master_col <- paste0("master_", compare_map$master[[i]])
+    delta_col <- paste0("delta_", compare_map$pid[[i]])
+    delta_days_col <- paste0(delta_col, "_days")
+
+    if (compare_map$type[[i]] == "numeric" && all(c(pid_col, master_col, delta_col) %in% names(comparison_for_display))) {
+      pid_vals <- suppressWarnings(as.numeric(comparison_for_display[[pid_col]]))
+      master_vals <- suppressWarnings(as.numeric(comparison_for_display[[master_col]]))
+
+      comparison_for_display[[delta_col]] <- dplyr::case_when(
+        is.na(master_vals) | is.na(pid_vals) ~ NA_real_,
+        pid_vals == 0 & master_vals == 0 ~ 0,
+        pid_vals == 0 ~ NA_real_,
+        TRUE ~ (master_vals - pid_vals) / abs(pid_vals)
+      )
+
+      numeric_delta_cols <- c(numeric_delta_cols, delta_col)
+    }
+
+    if (compare_map$type[[i]] == "date" && delta_days_col %in% names(comparison_for_display)) {
+      date_delta_cols <- c(date_delta_cols, delta_days_col)
+    }
+  }
+}
 
 match_cols <- names(comparison)[startsWith(names(comparison), "match_")]
-```
 
-# `r params$report_title`
+if ("pid_scan_id" %in% names(comparison_for_display)) {
+  full_scan_id <- as.character(comparison_for_display$pid_scan_id)
+
+  truncated_scan_id <- vapply(
+    full_scan_id,
+    FUN = function(x) {
+      if (is.na(x) || x == "") {
+        return(NA_character_)
+      }
+
+      display <- if (nchar(x) > 30) paste0(substr(x, 1, 30), "...") else x
+
+      paste0(
+        "<span title=\"", htmltools::htmlEscape(x), "\">",
+        htmltools::htmlEscape(display),
+        "</span>"
+      )
+    },
+    FUN.VALUE = character(1)
+  )
+
+  comparison_for_display$pid_scan_id <- truncated_scan_id
+}
+
+name_map <- c(
+  key_status = "Key status",
+  discrepancy_level = "Severity",
+  is_discrepancy = "Discrepancy",
+  pid_has_conflict = "PID conflict",
+  key_tow = "Tow",
+  key_net = "Net",
+  pid_scan_id = "PID scan",
+  pid_sample_id = "PID sample"
+)
+
+comparison_labels <- names(comparison_for_display)
+known_labels <- names(name_map)
+comparison_labels[comparison_labels %in% known_labels] <- unname(name_map[comparison_labels[comparison_labels %in% known_labels]])
+
+comparison_labels <- gsub("^pid_", "PID ", comparison_labels)
+comparison_labels <- gsub("^master_", "Master ", comparison_labels)
+comparison_labels <- gsub("^match_", "Match ", comparison_labels)
+comparison_labels <- gsub("^delta_", "Pct diff ", comparison_labels)
+comparison_labels <- gsub("^Pct diff .*_days$", "Delta days", comparison_labels)
+comparison_labels <- gsub("_", " ", comparison_labels)
+```
 
 ## Key Status Summary
 
 ```{r}
-reactable(
+DT::datatable(
   key_status_summary,
-  sortable = TRUE,
-  filterable = TRUE,
-  columns = list(
-    key_status = colDef(name = "Key status"),
-    n_rows = colDef(name = "Rows")
+  rownames = FALSE,
+  colnames = c("Key status", "Rows"),
+  options = list(
+    pageLength = 10,
+    dom = "tip"
   )
 )
 ```
@@ -47,17 +237,16 @@ reactable(
 ## Field Mismatch Summary
 
 ```{r}
-reactable(
+DT::datatable(
   field_summary,
-  sortable = TRUE,
-  filterable = TRUE,
-  columns = list(
-    field = colDef(name = "Field"),
-    n_evaluated = colDef(name = "Rows compared"),
-    n_mismatch = colDef(name = "Mismatches"),
-    pct_mismatch = colDef(name = "Mismatch rate", format = colFormat(percent = TRUE, digits = 1))
+  rownames = FALSE,
+  colnames = c("Field", "Rows compared", "Mismatches", "Mismatch rate"),
+  options = list(
+    pageLength = 15,
+    dom = "tip"
   )
-)
+) |>
+  DT::formatPercentage(columns = "pct_mismatch", digits = 1)
 ```
 
 ## Ambiguous Keys
@@ -66,15 +255,13 @@ reactable(
 if (nrow(ambiguous_keys) == 0) {
   cat("No ambiguous tow/net keys detected.")
 } else {
-  reactable(
+  DT::datatable(
     ambiguous_keys,
-    sortable = TRUE,
-    filterable = TRUE,
-    columns = list(
-      key_tow = colDef(name = "Tow"),
-      key_net = colDef(name = "Net"),
-      pid_key_n = colDef(name = "PID rows"),
-      master_key_n = colDef(name = "Master rows")
+    rownames = FALSE,
+    colnames = c("Tow", "Net", "PID rows", "Master rows"),
+    options = list(
+      pageLength = 15,
+      dom = "tip"
     )
   )
 }
@@ -83,55 +270,88 @@ if (nrow(ambiguous_keys) == 0) {
 ## Row-Level Review
 
 ```{r}
-status_colors <- c(
-  matched = "#e8f5e9",
-  ambiguous_match = "#fff8e1",
-  pid_only = "#ffebee",
-  master_only = "#e3f2fd"
+main_tbl <- DT::datatable(
+  comparison_for_display,
+  rownames = FALSE,
+  colnames = comparison_labels,
+  filter = "top",
+  escape = FALSE,
+  class = "stripe hover compact nowrap",
+  extensions = c("FixedHeader", "FixedColumns", "Buttons"),
+  options = list(
+    pageLength = 50,
+    lengthMenu = c(25, 50, 100, 250),
+    autoWidth = TRUE,
+    scrollX = TRUE,
+    fixedHeader = TRUE,
+    fixedColumns = list(leftColumns = 6),
+    dom = "Brtip",
+    buttons = c("colvis", "copy", "csv"),
+    columnDefs = list(
+      list(
+        targets = which(names(comparison_for_display) == "key_status") - 1L,
+        createdCell = DT::JS(
+          "function(td, cellData) {",
+          "  if (cellData === 'matched') $(td).css({'background-color': '#e8f5e9'});",
+          "  if (cellData === 'ambiguous_match') $(td).css({'background-color': '#fff8e1'});",
+          "  if (cellData === 'pid_only') $(td).css({'background-color': '#ffebee'});",
+          "  if (cellData === 'master_only') $(td).css({'background-color': '#e3f2fd'});",
+          "}"
+        )
+      )
+    )
+  )
 )
 
-status_style <- function(value) {
-  color_value <- status_colors[[value]]
-  if (is.null(color_value)) {
-    color_value <- "#ffffff"
+if (length(match_cols) > 0) {
+  for (match_col in match_cols) {
+    main_tbl <- main_tbl |>
+      DT::formatStyle(
+        columns = match_col,
+        fontWeight = DT::styleEqual(c(TRUE, FALSE), c("normal", "bold")),
+        color = DT::styleEqual(c(TRUE, FALSE), c("#1b5e20", "#b71c1c")),
+        backgroundColor = DT::styleEqual(c(TRUE, FALSE), c("#e8f5e9", "#ffebee"))
+      )
   }
-  list(background = color_value)
 }
 
-match_style <- function(value) {
-  if (is.na(value)) {
-    return(NULL)
-  }
-
-  if (isTRUE(value)) {
-    return(list(background = "#e8f5e9", color = "#1b5e20"))
-  }
-
-  list(background = "#ffebee", color = "#b71c1c", fontWeight = "600")
+if (length(numeric_delta_cols) > 0) {
+  main_tbl <- main_tbl |>
+    DT::formatPercentage(columns = numeric_delta_cols, digits = 1)
 }
 
-column_defs <- list(
-  key_status = colDef(name = "Key status", style = status_style),
-  discrepancy_level = colDef(name = "Discrepancy level"),
-  is_discrepancy = colDef(name = "Discrepancy"),
-  pid_has_conflict = colDef(name = "PID conflict")
-)
+if (length(date_delta_cols) > 0) {
+  main_tbl <- main_tbl |>
+    DT::formatRound(columns = date_delta_cols, digits = 1)
+}
 
-match_column_defs <- purrr::reduce(
-  match_cols,
-  .init = list(),
-  .f = function(acc, col_name) {
-    acc[[col_name]] <- colDef(style = match_style)
-    acc
+if (!is.null(compare_map) && nrow(compare_map) > 0) {
+  for (i in seq_len(nrow(compare_map))) {
+    pid_col <- paste0("pid_", compare_map$pid[[i]])
+    master_col <- paste0("master_", compare_map$master[[i]])
+    match_col <- paste0("match_", compare_map$pid[[i]])
+
+    if (all(c(pid_col, master_col, match_col) %in% names(comparison_for_display))) {
+      main_tbl <- main_tbl |>
+        DT::formatStyle(
+          columns = c(pid_col, master_col),
+          valueColumns = match_col,
+          backgroundColor = DT::styleEqual(c(FALSE), c("#ffebee"))
+        )
+    }
   }
-)
+}
 
-reactable(
-  comparison,
-  sortable = TRUE,
-  filterable = TRUE,
-  searchable = TRUE,
-  defaultPageSize = 25,
-  columns = c(column_defs, match_column_defs)
-)
+if ("pid_scan_id" %in% names(comparison_for_display)) {
+  main_tbl <- main_tbl |>
+    DT::formatStyle(
+      columns = "pid_scan_id",
+      `max-width` = "280px",
+      `white-space` = "nowrap",
+      `overflow` = "hidden",
+      `text-overflow` = "ellipsis"
+    )
+}
+
+main_tbl
 ```
